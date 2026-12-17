@@ -3,7 +3,7 @@
 Find podcasts by any subject, show or presenter, choose episodes by listening time, and keep a private listening queue. Use [Podcast Route](https://coolcode.ca/podcastroute/).
 
 <!-- coolcode:guide -->
-Search a subject or open an indexed RSS feed, then explore a show and filter its latest 100 indexed episodes by keywords, language at show level, and duration. Unknown durations are explicitly included or excluded. Follow shows, import/export subscriptions as OPML, and keep a queue with notes and listening positions automatically saved in this browser on your device; publisher audio and available chapter/transcript links remain on their original hosts.
+Search a subject or open an indexed RSS feed, then explore a show and filter its latest 100 indexed episodes by keywords, language at show level, and duration. If a phrase returns no shows, try one of its words with the suggested search buttons. Only your chosen search goes to the directory. Unknown durations are explicitly included or excluded. Follow shows, import/export subscriptions as OPML, and keep a queue with notes and listening positions automatically saved in this browser on your device; publisher audio and available chapter/transcript links remain on their original hosts.
 <!-- /coolcode:guide -->
 
 ## Use it
@@ -19,6 +19,8 @@ Search a subject or open an indexed RSS feed, then explore a show and filter its
 [Podcast Index](https://podcastindex.org/) provides directory and episode metadata through a protected CoolCode gateway. No catalogue is bundled or presented as comprehensive. Directory matches and up to 100 recent indexed episodes are fetched on demand. Search matching and feed coverage depend on Podcast Index; older episodes may be available from the publisher. The visible checked time records gateway retrieval, not a publisher update. No scheduled collection, background syncing, audio download or automatic refresh is used.
 
 Audio and images come from publisher hosts. Descriptions are rendered as plain text; executable publisher HTML is never injected. Saved queue items are a user-selected snapshot; open a show to request current metadata.
+
+Search and RSS lookups replace previous results and episode counts. If a request fails or the directory omits its results list, the app shows a lookup error. In a partially usable list it reports how many records it skipped, including episodes linked to a different show.
 
 ## API keys and configuration
 

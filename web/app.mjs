@@ -1,5 +1,5 @@
 import {WorkspaceStore,SAVE_MODE_KEY} from './storage.mjs';
-import {STORAGE_KEY,MAX_IMPORT_BYTES,text,safeURL,httpsURL,normalizeFeed,normalizeEpisode,filteredFeeds,filteredEpisodes,durationLabel,dateLabel,addQueue,moveQueue,emptyWorkspace,validateWorkspace,exportOPML,serializedWorkspace} from './model.mjs';
+import {STORAGE_KEY,MAX_IMPORT_BYTES,text,safeURL,httpsURL,normalizeFeed,directoryRows,broaderTerms,filteredFeeds,filteredEpisodes,durationLabel,dateLabel,addQueue,moveQueue,emptyWorkspace,validateWorkspace,exportOPML,serializedWorkspace} from './model.mjs';
 const $=id=>document.getElementById(id), el=(tag,content,cls)=>{const n=document.createElement(tag);if(content!==undefined)n.textContent=content;if(cls)n.className=cls;return n;};
 const deviceStore=new WorkspaceStore({getItem:key=>localStorage.getItem(key),setItem:(key,value)=>localStorage.setItem(key,value),removeItem:key=>localStorage.removeItem(key)});
 let config,workspace=emptyWorkspace(),feeds=[],episodes=[],selectedFeed=null,currentEpisode=null,searchSequence=0,episodeSequence=0,lastSave=0,resumePosition=0,pendingResume=false,trackProgress=true,workspaceSnapshot=JSON.stringify(workspace);
@@ -47,19 +47,135 @@ function follow(feed){if(workspace.subscriptions.some(f=>f.id===feed.id)){worksp
 function feedCard(feed){const card=el('article',undefined,'card'),top=el('div',undefined,'card-top');if(feed.image){const img=el('img');img.src=feed.image;img.alt='';img.loading='lazy';img.referrerPolicy='no-referrer';img.className='cover';img.addEventListener('error',()=>img.remove(),{once:true});top.append(img);}else top.append(el('span','◎','cover cover-placeholder'));const title=el('div');title.append(el('h3',feed.title),el('p',feed.author||'Publisher not supplied','muted'));top.append(title);card.append(top,el('p',feed.description||'No description supplied.','description'));const tags=el('div');[feed.language||'Language unknown',...feed.categories.slice(0,2),...(feed.explicit?['Explicit']:[])].forEach(t=>tags.append(el('span',t,'tag')));card.append(tags,el('p',`Latest indexed episode: ${dateLabel(feed.lastPublishTime)}`,'muted'));const actions=el('div',undefined,'actions');actions.append(button('Explore episodes',()=>openShow(feed),'primary'),button(workspace.subscriptions.some(f=>f.id===feed.id)?'Unfollow':'Follow',()=>follow(feed)));if(feed.link)actions.append(link('Publisher ↗',feed.link));card.append(actions);return card;}
 function renderFeeds(){const shown=filteredFeeds(feeds,$('language').value),root=$('results');if(!feeds.length)return;root.replaceChildren(...shown.map(feedCard));if(!shown.length)empty(root,'No language matches','Try a different language code or clear the language filter.');$('results-title').textContent=`${shown.length} of ${feeds.length} loaded shows`;}
 function renderSubscriptions(){const root=$('subscriptions-list');if(!workspace.subscriptions.length)return empty(root,'Keep the good ones close','Follow a podcast from its search card, or import an OPML subscription file.');root.replaceChildren(...workspace.subscriptions.map(feedCard));}
-async function search(query){if([...query].length<2||[...query].length>120)return status('Use a search phrase between 2 and 120 characters.',true);const sequence=++searchSequence;status(`Searching Podcast Index for “${query}”…`);$('search-form').querySelector('button').disabled=true;try{const response=await api('search',{q:query});if(sequence!==searchSequence)return;feeds=(Array.isArray(response.data.feeds)?response.data.feeds:[]).map(normalizeFeed).filter(Boolean);if(feeds.length){renderFeeds();status(`Loaded ${feeds.length} directory matches. Select a show to see its episodes.`);}else{empty($('results'),'No directory matches','Try the show title, presenter, a broader subject or its RSS feed URL.');$('results-title').textContent='No matches';status('No matches returned by Podcast Index.');}$('coverage').textContent=`Directory queried ${new Date(response.fetched_at).toLocaleString()}. These are the returned matches, not every podcast on this subject.`;}catch(error){if(sequence===searchSequence)status(error.message,true);}finally{if(sequence===searchSequence)$('search-form').querySelector('button').disabled=false;}}
+function resetShow(){
+  ++episodeSequence;
+  selectedFeed=null;
+  episodes=null;
+  $('episodes-panel').hidden=true;
+  $('episodes').replaceChildren();
+  $('episode-coverage').textContent='';
+  delete $('episode-coverage').dataset.checked;
+  delete $('episode-coverage').dataset.skipped;
+}
+function beginLookup(){
+  resetShow();
+  feeds=[];
+  $('coverage').textContent='';
+  $('results-title').textContent='Looking up podcasts…';
+  $('results').replaceChildren();
+  $('search-form').querySelector('button').disabled=true;
+  return ++searchSequence;
+}
+function lookupFailed(error){
+  $('results-title').textContent='Search unavailable';
+  empty($('results'),'Could not load podcasts',error.message);
+  status(error.message,true);
+}
+function noMatches(query){
+  const root=$('results');
+  empty(root,'No directory matches','Try the show title, presenter, a broader subject or its RSS feed URL.');
+  const terms=broaderTerms(query);
+  if(terms.length){
+    root.firstElementChild.append(el('p','Search one word, then filter a show’s episodes by the other words.'));
+    const choices=el('div',undefined,'chips');
+    for(const term of terms)choices.append(button(`Search ${term}`,()=>{$('query').value=term;search(term);}));
+    root.firstElementChild.append(choices);
+  }
+  $('results-title').textContent='No matches';
+  status('No matches returned by Podcast Index.');
+}
+function skippedNotice(count){
+  return Number(count)>0?` Unusable records skipped: ${count}.`:'';
+}
+function checkedAt(timestamp){
+  return Number.isFinite(Date.parse(timestamp))?`Checked ${new Date(timestamp).toLocaleString()}.`:'Check time unavailable.';
+}
+async function search(query){
+  if([...query].length<2||[...query].length>120)return status('Use a search phrase between 2 and 120 characters.',true);
+  const sequence=beginLookup();
+  status(`Searching Podcast Index for “${query}”…`);
+  try{
+    const response=await api('search',{q:query});
+    if(sequence!==searchSequence)return;
+    const {items,skipped}=directoryRows(response.data);
+    feeds=items;
+    if(feeds.length){
+      renderFeeds();
+      status(`Loaded ${feeds.length} directory matches. Select a show to see its episodes.`);
+    }else noMatches(query);
+    $('coverage').textContent=`${checkedAt(response.fetched_at)} These are the returned matches, not every podcast on this subject.${skippedNotice(skipped)}`;
+  }catch(error){if(sequence===searchSequence)lookupFailed(error);}
+  finally{if(sequence===searchSequence)$('search-form').querySelector('button').disabled=false;}
+}
 async function resolveFeed(url){const valid=safeURL(url);if(!valid)throw Error('Enter a public HTTP or HTTPS podcast feed URL.');const response=await api('feed',{url:valid});const raw=response.data.feed||response.data.feeds?.[0];const feed=normalizeFeed(raw||{});if(!feed)throw Error('Podcast Index did not return a matching feed.');return feed;}
-async function openShow(feed){const sequence=++episodeSequence;selectedFeed=feed;episodes=[];showTab('explore');$('episodes-panel').hidden=false;$('show-title').textContent=feed.title;$('show-description').textContent=feed.description;empty($('episodes'),'Loading episodes','Requesting the latest indexed episodes from Podcast Index.');status(`Loading ${feed.title}…`);$('episodes-panel').scrollIntoView({behavior:'smooth',block:'start'});try{const response=await api('episodes',{id:feed.id});if(sequence!==episodeSequence)return;episodes=(Array.isArray(response.data.items)?response.data.items:[]).map(x=>normalizeEpisode(x,feed)).filter(Boolean);$('episode-coverage').dataset.checked=response.fetched_at;renderEpisodes();status(`Loaded ${episodes.length} episodes from ${feed.title}.`);}catch(error){if(sequence===episodeSequence){empty($('episodes'),'Episodes could not be loaded',error.message);status(error.message,true);}}}
+async function openShow(feed){
+  resetShow();
+  const sequence=episodeSequence;
+  selectedFeed=feed;
+  showTab('explore');
+  $('episodes-panel').hidden=false;
+  $('show-title').textContent=feed.title;
+  $('show-description').textContent=feed.description;
+  empty($('episodes'),'Loading episodes','Requesting the latest indexed episodes from Podcast Index.');
+  status(`Loading ${feed.title}…`);
+  $('episodes-panel').scrollIntoView({behavior:'smooth',block:'start'});
+  try{
+    const response=await api('episodes',{id:feed.id});
+    if(sequence!==episodeSequence)return;
+    const {items,skipped}=directoryRows(response.data,feed);
+    episodes=items;
+    $('episode-coverage').dataset.skipped=skipped;
+    $('episode-coverage').dataset.checked=response.fetched_at;
+    status(`Loaded ${episodes.length} episodes from ${feed.title}.`);
+    renderEpisodes();
+  }catch(error){
+    if(sequence!==episodeSequence)return;
+    empty($('episodes'),'Episodes could not be loaded',error.message);
+    status(error.message,true);
+  }
+}
 function enqueue(episode){try{workspace.queue=addQueue(workspace.queue,episode);if(!save())return;renderQueue();updateCounters();renderEpisodes();status(`“${episode.title}” is in your queue.`);}catch(error){status(error.message,true);}}
 function episodeRow(episode,queueIndex=null){const row=el('article',undefined,'episode'),body=el('div');body.append(el('h3',episode.title),el('p',`${episode.feedTitle} · ${dateLabel(episode.published)} · ${durationLabel(episode.duration)}`));if(episode.description){const details=el('details');details.append(el('summary','Episode description'),el('p',episode.description));body.append(details);}const progress=workspace.progress[episode.id];if(progress>0)body.append(el('p',`Saved position: ${Math.floor(progress/60)}:${String(Math.floor(progress%60)).padStart(2,'0')}`));const actions=el('div',undefined,'actions');if(episode.audio)actions.append(button('Listen',()=>playEpisode(episode),'primary'));else actions.append(el('span','HTTPS audio unavailable','muted'));if(queueIndex===null){const added=workspace.queue.some(e=>e.id===episode.id);const b=button(added?'Queued':'Add to queue',()=>enqueue(episode));b.disabled=added;actions.append(b);}else{actions.append(button('↑',()=>reorder(queueIndex,-1)),button('↓',()=>reorder(queueIndex,1)),button('Remove',()=>{workspace.queue=workspace.queue.filter(e=>e.id!==episode.id);save();renderQueue();renderEpisodes();updateCounters();}));actions.children[episode.audio?1:1]?.setAttribute('aria-label',`Move ${episode.title} earlier`);actions.children[episode.audio?2:2]?.setAttribute('aria-label',`Move ${episode.title} later`);}if(episode.link)actions.append(link('Episode page ↗',episode.link));row.append(body,actions);return row;}
 function reorder(index,offset){workspace.queue=moveQueue(workspace.queue,index,offset);save();renderQueue();}
-function renderEpisodes(){if(!selectedFeed)return;try{const shown=filteredEpisodes(episodes,{query:$('episode-query').value,min:$('min-minutes').value||0,max:$('max-minutes').value||0,unknown:$('include-unknown').checked});const root=$('episodes');root.replaceChildren(...shown.map(e=>episodeRow(e)));if(!shown.length)empty(root,episodes.length?'No episodes match these filters':'No indexed episodes returned','Clear the duration/keyword filters or check the publisher’s episode archive.');$('episode-coverage').textContent=`${shown.length} of ${episodes.length} loaded episodes. Up to ${config?.episode_limit||100} recent indexed episodes; older episodes may be available from the publisher.${$('episode-coverage').dataset.checked?` Checked ${new Date($('episode-coverage').dataset.checked).toLocaleString()}.`:''}`;}catch(error){empty($('episodes'),'Check your filters',error.message);status(error.message,true);}}
+function renderEpisodes(){
+  // A failed or pending request must keep its message even when filters change.
+  if(!selectedFeed||!episodes)return;
+  const root=$('episodes'),coverage=$('episode-coverage');
+  try{
+    const shown=filteredEpisodes(episodes,{
+      query:$('episode-query').value,min:$('min-minutes').value||0,
+      max:$('max-minutes').value||0,unknown:$('include-unknown').checked
+    });
+    root.replaceChildren(...shown.map(e=>episodeRow(e)));
+    if(!episodes.length)empty(root,'No indexed episodes returned','Check the publisher’s episode archive.');
+    else if(!shown.length)empty(root,'No episodes match these filters','Clear the duration or keyword filters.');
+    coverage.textContent=`${shown.length} of ${episodes.length} loaded episodes. Up to ${config?.episode_limit||100} recent indexed episodes; older episodes may be available from the publisher. ${checkedAt(coverage.dataset.checked)}${skippedNotice(coverage.dataset.skipped)}`;
+  }catch(error){
+    coverage.textContent='';
+    empty(root,'Check your filters',error.message);
+    status(error.message,true);
+  }
+}
 function renderQueue(){const root=$('queue-list');if(!workspace.queue.length)return empty(root,'Your next listen starts here','Add episodes from a show. Reorder them, keep notes, and return to your saved position.');root.replaceChildren(...workspace.queue.map((e,i)=>episodeRow(e,i)));}
 function playEpisode(episode){currentEpisode=episode;pendingResume=true;trackProgress=true;$('player-panel').hidden=false;$('playing-title').textContent=episode.title;$('playing-show').textContent=episode.feedTitle;$('notes').value=workspace.notes[episode.id]||'';$('audio').src=episode.audio;$('publisher-link').hidden=!episode.link;if(episode.link)$('publisher-link').href=episode.link;$('episode-links').replaceChildren(...episode.links.map(l=>link(`${l.type} ↗`,l.url)));const saved=workspace.progress[episode.id]||0;resumePosition=saved;$('resume').disabled=!saved;$('playback-status').textContent=saved?`Saved position ${Math.floor(saved/60)}:${String(Math.floor(saved%60)).padStart(2,'0')}. The player will resume there when the publisher permits seeking.`:'Playback is supplied directly by the publisher. Availability and seeking depend on that host.';$('player-panel').scrollIntoView({behavior:'smooth',block:'start'});$('audio').play().catch(()=>{$('playback-status').textContent='Press the player’s play button to start. If audio is unavailable, open the publisher’s episode page.';});}
 function download(name,body,type){const url=URL.createObjectURL(new Blob([body],{type}));const a=el('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 async function readFile(file){if(!file)throw Error('Choose a file.');if(file.size>MAX_IMPORT_BYTES)throw Error('Choose a file smaller than 2 MB.');return file.text();}
-$('search-form').addEventListener('submit',e=>{e.preventDefault();const q=$('query').value.trim();if(q)search(q);});$('feed-form').addEventListener('submit',async e=>{e.preventDefault();try{status('Looking up the RSS feed…');const feed=await resolveFeed($('feed-url').value);feeds=[feed];renderFeeds();await openShow(feed);}catch(error){status(error.message,true);}});
-document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>showTab(b.dataset.tab)));$('language').addEventListener('input',renderFeeds);['episode-query','min-minutes','max-minutes','include-unknown'].forEach(id=>$(id).addEventListener('input',renderEpisodes));$('close-show').addEventListener('click',()=>{$('episodes-panel').hidden=true;++episodeSequence;});
+$('search-form').addEventListener('submit',e=>{e.preventDefault();const q=$('query').value.trim();if(q)search(q);});
+$('feed-form').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const sequence=beginLookup();
+  status('Looking up the RSS feed…');
+  try{
+    const feed=await resolveFeed($('feed-url').value);
+    if(sequence!==searchSequence)return;
+    feeds=[feed];
+    renderFeeds();
+    $('coverage').textContent='Podcast Index lookup by RSS feed URL.';
+    openShow(feed);
+  }catch(error){if(sequence===searchSequence)lookupFailed(error);}
+  finally{if(sequence===searchSequence)$('search-form').querySelector('button').disabled=false;}
+});
+document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>showTab(b.dataset.tab)));$('language').addEventListener('input',renderFeeds);['episode-query','min-minutes','max-minutes','include-unknown'].forEach(id=>$(id).addEventListener('input',renderEpisodes));$('close-show').addEventListener('click',resetShow);
 $('audio').addEventListener('loadedmetadata',()=>{if(!currentEpisode)return;try{if(resumePosition>0)$('audio').currentTime=Math.min(resumePosition,Number.isFinite($('audio').duration)?$('audio').duration:resumePosition);}catch{$('playback-status').textContent='This publisher may not support seeking. Try the Resume control once playback starts.';}pendingResume=false;});$('audio').addEventListener('play',()=>{trackProgress=true;});$('audio').addEventListener('timeupdate',()=>{if(currentEpisode&&!pendingResume&&trackProgress&&Number.isFinite($('audio').currentTime)){workspace.progress[currentEpisode.id]=$('audio').currentTime;if(Date.now()-lastSave>5000){save();lastSave=Date.now();}}});$('audio').addEventListener('pause',()=>{if(currentEpisode)save();});$('audio').addEventListener('error',()=>{$('playback-status').textContent='The publisher’s audio could not be played here. Try its episode page; your saved position and notes are retained.';});$('resume').addEventListener('click',()=>{if(!currentEpisode)return;const target=resumePosition;if($('audio').readyState<1){$('playback-status').textContent='Start the player, then resume after its duration loads.';return;}$('audio').currentTime=Math.min(target,Number.isFinite($('audio').duration)?$('audio').duration:target);$('audio').play().catch(()=>{});});$('mark-played').addEventListener('click',()=>{if(!currentEpisode)return;const seconds=Number.isFinite($('audio').duration)?$('audio').duration:currentEpisode.duration;if(!seconds)return status('The episode duration is not known yet.',true);$('audio').pause();trackProgress=false;workspace.progress[currentEpisode.id]=seconds;resumePosition=seconds;if(!save())return;renderQueue();status('Saved the end position for this episode.');});$('notes').addEventListener('input',()=>{if(currentEpisode){workspace.notes[currentEpisode.id]=$('notes').value;save();}});
 $('remember').addEventListener('change',()=>{
   const enabled=$('remember').checked;

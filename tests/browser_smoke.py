@@ -29,6 +29,14 @@ def main():
                 def gateway(route):
                     url=route.request.url; requests.append(url)
                     data = {'items': EPISODES} if '/episodes?' in url else {'feed': FEED} if '/feed?' in url else {'feeds': [FEED]}
+                    if 'q=missing+section' in url or 'episodes?id=44' in url:
+                        data = {}
+                    if 'q=empty+archaeology' in url:
+                        data = {'feeds': []}
+                    if 'q=broken+episodes' in url:
+                        data = {'feeds': [{**FEED, 'id': 44}]}
+                    if 'q=unavailable' in url:
+                        return route.fulfill(status=503, json={'error':{'message':'Service unavailable'}})
                     route.fulfill(json={'fetched_at': '2026-11-25T12:00:00Z', 'data': data})
                 page.route('https://coolcode-visitor-api.jeffdyer.workers.dev/api/podcastroute/**', gateway)
                 page.route('https://example.org/**', lambda route: route.abort())
@@ -36,6 +44,40 @@ def main():
                 page.locator('#query').fill('marine archaeology'); page.locator('#search-form button').click()
                 page.get_by_role('heading', name='Curiosity Radio', exact=True).wait_for()
                 assert any('q=marine+archaeology' in u for u in requests)
+                def lookup(term):
+                    page.fill('#query',term)
+                    with page.expect_response(lambda r: '/podcastroute/search?' in r.url):
+                        page.click('#search-form button')
+                    page.wait_for_selector('#search-form button:enabled')
+                page.locator('#results').get_by_role('button',name='Explore episodes').click()
+                page.locator('#episodes .episode').first.wait_for()
+                lookup('unavailable')
+                assert page.locator('#results article').count() == 0
+                assert page.locator('#episodes-panel').is_hidden()
+                assert 'Service unavailable' in page.inner_text('#results')
+                assert not page.inner_text('#coverage')
+                lookup('missing section')
+                assert 'Search unavailable' in page.inner_text('#results-title')
+                lookup('broken episodes')
+                page.locator('#results').get_by_role('button',name='Explore episodes').click()
+                page.get_by_text('Episodes could not be loaded').wait_for(timeout=5000)
+                page.fill('#episode-query','planet')
+                assert 'Episodes could not be loaded' in page.inner_text('#episodes')
+                assert not page.inner_text('#episode-coverage')
+                page.fill('#episode-query','')
+                page.click('.feed-entry summary')
+                page.fill('#feed-url', 'https://example.org/feed.xml')
+                page.click('#feed-form button')
+                page.locator('#episodes .episode').first.wait_for()
+                assert 'RSS feed URL' in page.inner_text('#coverage')
+                assert '3 of 3' in page.inner_text('#episode-coverage')
+                before = len(requests)
+                lookup('empty archaeology')
+                assert not page.inner_text('#episode-coverage')
+                assert len(requests)==before+1 and 'No directory matches' in page.inner_text('#results')
+                page.locator('#results').get_by_role('button',name='Search archaeology',exact=True).click()
+                page.locator('#results article').first.wait_for()
+                assert 'q=archaeology' in requests[-1] and page.input_value('#query')=='archaeology'
                 page.locator('#results').get_by_role('button', name='Follow', exact=True).click()
                 assert page.locator('#sub-count').inner_text() == '1'
                 assert page.locator('#save-state').inner_text() == 'Saved on this device'
